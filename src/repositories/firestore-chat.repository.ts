@@ -6,13 +6,26 @@ import {
   type QueryDocumentSnapshot,
   type Timestamp,
 } from 'firebase-admin/firestore';
-import { NotFoundError } from '../errors/app-error';
+import { BadRequestError, ForbiddenError, NotFoundError } from '../errors/app-error';
 import type { ChatMessage, LastSeenRecord, MessagePage, ReadReceipt } from '../types/chat.types';
 
 export interface SendMessageInput {
   chatId: string;
   senderId: string;
   content: string;
+}
+
+export interface EditMessageInput {
+  chatId: string;
+  messageId: string;
+  userId: string;
+  content: string;
+}
+
+export interface DeleteMessageInput {
+  chatId: string;
+  messageId: string;
+  userId: string;
 }
 
 export interface GetMessagesInput {
@@ -36,6 +49,8 @@ export interface UpdateLastSeenInput {
 
 export interface IMessageRepository {
   sendMessage(input: SendMessageInput): Promise<ChatMessage>;
+  editMessage(input: EditMessageInput): Promise<ChatMessage>;
+  deleteMessage(input: DeleteMessageInput): Promise<ChatMessage>;
   getMessages(input: GetMessagesInput): Promise<MessagePage>;
   markMessageRead(input: MarkMessageReadInput): Promise<ReadReceipt>;
   updateLastSeen(input: UpdateLastSeenInput): Promise<LastSeenRecord>;
@@ -46,6 +61,8 @@ interface FirestoreMessageDoc {
   senderId: string;
   content: string;
   createdAt?: Timestamp;
+  editedAt?: Timestamp | null;
+  deletedAt?: Timestamp | null;
   readBy?: Record<string, Timestamp>;
 }
 
@@ -57,11 +74,17 @@ interface FirestoreLastSeenDoc {
   updatedAt?: Timestamp;
 }
 
-function toIsoString(ts?: Timestamp): string {
+function toIsoString(ts?: Timestamp | null): string {
   return ts ? ts.toDate().toISOString() : new Date().toISOString();
 }
 
-function mapMessageDoc(doc: QueryDocumentSnapshot<DocumentData> | FirebaseFirestore.DocumentSnapshot<DocumentData>): ChatMessage {
+function toNullableIsoString(ts?: Timestamp | null): string | null {
+  return ts && typeof ts.toDate === 'function' ? ts.toDate().toISOString() : null;
+}
+
+function mapMessageDoc(
+  doc: QueryDocumentSnapshot<DocumentData> | FirebaseFirestore.DocumentSnapshot<DocumentData>,
+): ChatMessage {
   const data = doc.data() as FirestoreMessageDoc | undefined;
   if (!data) {
     throw new Error(`Missing message data for document ${doc.id}`);
@@ -82,6 +105,8 @@ function mapMessageDoc(doc: QueryDocumentSnapshot<DocumentData> | FirebaseFirest
     senderId: data.senderId,
     content: data.content,
     createdAt: toIsoString(data.createdAt),
+    editedAt: toNullableIsoString(data.editedAt),
+    deletedAt: toNullableIsoString(data.deletedAt),
     readBy,
   };
 }
@@ -104,11 +129,73 @@ export class FirestoreChatRepository implements IMessageRepository {
       senderId: input.senderId,
       content: input.content,
       createdAt: FieldValue.serverTimestamp(),
+      editedAt: null,
+      deletedAt: null,
       readBy: {},
     });
 
     const snap = await msgRef.get();
     return mapMessageDoc(snap);
+  }
+
+  async editMessage(input: EditMessageInput): Promise<ChatMessage> {
+    const msgRef = this.messagesCollection(input.chatId).doc(input.messageId);
+
+    await this.db.runTransaction(async (tx) => {
+      const snap = await tx.get(msgRef);
+      if (!snap.exists) {
+        throw new NotFoundError(`Message '${input.messageId}' not found in chat '${input.chatId}'`);
+      }
+
+      const data = snap.data() as FirestoreMessageDoc | undefined;
+      if (!data || data.senderId !== input.userId) {
+        throw new ForbiddenError('Only the sender can edit this message');
+      }
+      if (data.deletedAt) {
+        throw new BadRequestError('Cannot edit a deleted message');
+      }
+
+      tx.update(msgRef, {
+        content: input.content,
+        editedAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    const updatedSnap = await msgRef.get();
+    return mapMessageDoc(updatedSnap);
+  }
+
+  async deleteMessage(input: DeleteMessageInput): Promise<ChatMessage> {
+    const msgRef = this.messagesCollection(input.chatId).doc(input.messageId);
+    let alreadyDeleted: ChatMessage | null = null;
+
+    await this.db.runTransaction(async (tx) => {
+      const snap = await tx.get(msgRef);
+      if (!snap.exists) {
+        throw new NotFoundError(`Message '${input.messageId}' not found in chat '${input.chatId}'`);
+      }
+
+      const data = snap.data() as FirestoreMessageDoc | undefined;
+      if (!data || data.senderId !== input.userId) {
+        throw new ForbiddenError('Only the sender can delete this message');
+      }
+      if (data.deletedAt) {
+        alreadyDeleted = mapMessageDoc(snap);
+        return;
+      }
+
+      tx.update(msgRef, {
+        content: '',
+        deletedAt: FieldValue.serverTimestamp(),
+      });
+    });
+
+    if (alreadyDeleted !== null) {
+      return alreadyDeleted;
+    }
+
+    const updatedSnap = await msgRef.get();
+    return mapMessageDoc(updatedSnap);
   }
 
   async getMessages(input: GetMessagesInput): Promise<MessagePage> {

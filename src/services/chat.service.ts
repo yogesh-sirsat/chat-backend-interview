@@ -24,13 +24,82 @@ export class ChatService {
       throw new BadRequestError('A 1:1 chat requires two distinct users');
     }
 
-    const existingUsers = await this.userRepo.findExistingIds([userA, userB]);
-    const missing = [userA, userB].filter((id) => !existingUsers.has(id));
-    if (missing.length > 0) {
-      throw new NotFoundError(`User(s) not found: ${missing.join(', ')}`);
+    await this.assertUsersExist([userA, userB]);
+    return this.chatRepo.findOrCreateDirectChat(userA, userB);
+  }
+
+  async createGroupChat(input: {
+    name: string;
+    creatorId: string;
+    memberIds: string[];
+  }): Promise<ChatWithMembers> {
+    const uniqueIds = Array.from(new Set([input.creatorId, ...input.memberIds]));
+    if (uniqueIds.length < 2) {
+      throw new BadRequestError('A group chat requires at least 2 distinct members');
     }
 
-    return this.chatRepo.findOrCreateDirectChat(userA, userB);
+    await this.assertUsersExist(uniqueIds);
+    return this.chatRepo.createGroupChat({
+      name: input.name,
+      creatorId: input.creatorId,
+      memberIds: uniqueIds,
+    });
+  }
+
+  async updateGroupName(input: {
+    chatId: string;
+    userId: string;
+    name: string;
+  }): Promise<ChatWithMembers> {
+    await this.assertGroupAdmin(input.chatId, input.userId, 'Only group admins can rename this group');
+    const updated = await this.chatRepo.updateGroupName(input.chatId, input.name);
+    if (!updated) {
+      throw new NotFoundError(`Chat '${input.chatId}' not found`);
+    }
+    return updated;
+  }
+
+  async addGroupMembers(input: {
+    chatId: string;
+    userId: string;
+    memberIds: string[];
+  }): Promise<ChatWithMembers> {
+    await this.assertGroupAdmin(input.chatId, input.userId, 'Only group admins can add members');
+    await this.assertUsersExist(input.memberIds);
+
+    const updated = await this.chatRepo.addMembers(input.chatId, input.memberIds);
+    if (!updated) {
+      throw new NotFoundError(`Chat '${input.chatId}' not found`);
+    }
+    return updated;
+  }
+
+  async removeGroupMember(input: {
+    chatId: string;
+    userId: string;
+    memberId: string;
+  }): Promise<ChatWithMembers> {
+    if (input.userId === input.memberId) {
+      // Any member can leave the group themselves.
+      await this.assertGroupMembership(input.chatId, input.userId);
+    } else {
+      await this.assertGroupAdmin(
+        input.chatId,
+        input.userId,
+        'Only group admins can remove other members',
+      );
+    }
+
+    const result = await this.chatRepo.removeMember(input.chatId, input.memberId);
+    if (!result) {
+      throw new NotFoundError(`Chat '${input.chatId}' not found`);
+    }
+    if (!result.removed) {
+      throw new NotFoundError(
+        `User '${input.memberId}' is not a member of group '${input.chatId}'`,
+      );
+    }
+    return result.chat;
   }
 
   async sendMessage(input: {
@@ -40,6 +109,25 @@ export class ChatService {
   }): Promise<ChatMessage> {
     await this.assertChatMembership(input.chatId, input.senderId);
     return this.messageRepo.sendMessage(input);
+  }
+
+  async editMessage(input: {
+    chatId: string;
+    messageId: string;
+    userId: string;
+    content: string;
+  }): Promise<ChatMessage> {
+    await this.assertChatMembership(input.chatId, input.userId);
+    return this.messageRepo.editMessage(input);
+  }
+
+  async deleteMessage(input: {
+    chatId: string;
+    messageId: string;
+    userId: string;
+  }): Promise<ChatMessage> {
+    await this.assertChatMembership(input.chatId, input.userId);
+    return this.messageRepo.deleteMessage(input);
   }
 
   async getMessages(input: {
@@ -89,6 +177,14 @@ export class ChatService {
     return this.chatRepo.listUserChats(userId);
   }
 
+  private async assertUsersExist(userIds: string[]): Promise<void> {
+    const existingUsers = await this.userRepo.findExistingIds(userIds);
+    const missing = userIds.filter((id) => !existingUsers.has(id));
+    if (missing.length > 0) {
+      throw new NotFoundError(`User(s) not found: ${missing.join(', ')}`);
+    }
+  }
+
   private async assertChatExists(chatId: string): Promise<void> {
     const exists = await this.chatRepo.exists(chatId);
     if (!exists) {
@@ -102,5 +198,31 @@ export class ChatService {
     if (!isMember) {
       throw new ForbiddenError(`User '${userId}' is not a member of chat '${chatId}'`);
     }
+  }
+
+  private async assertGroupMembership(chatId: string, userId: string): Promise<ChatWithMembers> {
+    const chat = await this.chatRepo.findById(chatId);
+    if (!chat) {
+      throw new NotFoundError(`Chat '${chatId}' not found`);
+    }
+    if (chat.type !== 'group') {
+      throw new BadRequestError('Group management operations are only allowed on group chats');
+    }
+    if (!chat.memberIds.includes(userId)) {
+      throw new ForbiddenError(`User '${userId}' is not a member of chat '${chatId}'`);
+    }
+    return chat;
+  }
+
+  private async assertGroupAdmin(
+    chatId: string,
+    userId: string,
+    message: string,
+  ): Promise<ChatWithMembers> {
+    const chat = await this.assertGroupMembership(chatId, userId);
+    if (!chat.adminIds.includes(userId)) {
+      throw new ForbiddenError(message);
+    }
+    return chat;
   }
 }

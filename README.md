@@ -71,7 +71,13 @@ npm test            # Run API test suite (in-memory repositories)
 | `POST` | `/users` | Create a user (`{ username, displayName }`) |
 | `GET` | `/users/:userId` | Get a user by ID |
 | `POST` | `/chat/create` | Create a 1:1 chat or return existing (`{ userIds: [uuid, uuid] }`) |
+| `POST` | `/chat/group/create` | Create a group chat (`{ name, userIds, creatorId? }`; creator/first user is `admin`) |
+| `PATCH` | `/chat/:chatId` | Rename a group chat (admin only: `{ userId, name }`) |
+| `POST` | `/chat/:chatId/members` | Add members to a group (admin only: `{ userId, memberIds }`) |
+| `DELETE` | `/chat/:chatId/members/:memberId` | Remove a member (admin only) or leave self (`userId` in body, query, or `x-user-id`) |
 | `POST` | `/chat/:chatId/message/send` | Send message (`{ senderId, content }`) with server timestamp |
+| `PATCH` | `/chat/:chatId/message/:messageId` | Edit own message (`{ userId, content }`) with `editedAt` timestamp |
+| `DELETE` | `/chat/:chatId/message/:messageId` | Soft-delete own message (`userId` in body, query, or `x-user-id`) with `deletedAt` |
 | `GET` | `/chat/:chatId/messages?limit=50` | Fetch chronological messages (`limit`, `before`, `after`, optional `userId`) |
 | `POST` | `/chat/:chatId/message/:messageId/read` | Mark message as read (`{ userId }`) |
 | `POST` | `/chat/:chatId/lastseen` | Update user's last-seen message (`{ userId, messageId }`) |

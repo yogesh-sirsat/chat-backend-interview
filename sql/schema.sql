@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS chats (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   type TEXT NOT NULL DEFAULT 'direct',
+  name TEXT,
   -- Canonical sorted pair "<min_uuid>:<max_uuid>" for 1:1 chats to enforce uniqueness at DB level.
   direct_pair_key TEXT UNIQUE,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -24,12 +25,45 @@ CREATE TABLE IF NOT EXISTS chats (
   )
 );
 
+ALTER TABLE chats ADD COLUMN IF NOT EXISTS name TEXT;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chk_chats_name_for_type'
+      AND conrelid = 'chats'::regclass
+  ) THEN
+    ALTER TABLE chats
+      ADD CONSTRAINT chk_chats_name_for_type CHECK (
+        (type = 'direct' AND name IS NULL)
+        OR (type = 'group' AND name IS NOT NULL AND length(trim(name)) > 0)
+      );
+  END IF;
+END $$;
+
 CREATE TABLE IF NOT EXISTS chat_members (
   chat_id UUID NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
   user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL DEFAULT 'member',
   joined_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  PRIMARY KEY (chat_id, user_id)
+  PRIMARY KEY (chat_id, user_id),
+  CONSTRAINT chk_chat_members_role CHECK (role IN ('admin', 'member'))
 );
+
+ALTER TABLE chat_members ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member';
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'chk_chat_members_role'
+      AND conrelid = 'chat_members'::regclass
+  ) THEN
+    ALTER TABLE chat_members
+      ADD CONSTRAINT chk_chat_members_role CHECK (role IN ('admin', 'member'));
+  END IF;
+END $$;
 
 -- Index FK user_id for fast user->chats queries and ON DELETE CASCADE on users.
 -- (chat_id is already indexed as the leading column of the primary key.)

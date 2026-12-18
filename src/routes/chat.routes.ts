@@ -3,12 +3,19 @@ import type { ChatController } from '../controllers/chat.controller';
 import { asyncHandler } from '../middleware/async-handler';
 import { validate } from '../middleware/validate';
 import {
+  actorUserBodySchema,
+  addGroupMembersBodySchema,
   chatIdParamsSchema,
   createChatBodySchema,
+  createGroupChatBodySchema,
+  editMessageBodySchema,
   getMessagesQuerySchema,
-  markMessageReadBodySchema,
-  messageReadParamsSchema,
+  groupMemberParamsSchema,
+  messageParamsSchema,
+  optionalActorUserBodySchema,
+  optionalActorUserQuerySchema,
   sendMessageBodySchema,
+  updateGroupChatBodySchema,
   updateLastSeenBodySchema,
 } from '../schemas/chat.schema';
 
@@ -22,9 +29,53 @@ export function createChatRoutes(controller: ChatController): Router {
   );
 
   router.post(
+    '/chat/group/create',
+    validate({ body: createGroupChatBodySchema }),
+    asyncHandler(controller.createGroupChat),
+  );
+
+  router.patch(
+    '/chat/:chatId',
+    validate({ params: chatIdParamsSchema, body: updateGroupChatBodySchema }),
+    asyncHandler(controller.updateGroupChat),
+  );
+
+  router.post(
+    '/chat/:chatId/members',
+    validate({ params: chatIdParamsSchema, body: addGroupMembersBodySchema }),
+    asyncHandler(controller.addGroupMembers),
+  );
+
+  router.delete(
+    '/chat/:chatId/members/:memberId',
+    validate({
+      params: groupMemberParamsSchema,
+      query: optionalActorUserQuerySchema,
+      body: optionalActorUserBodySchema,
+    }),
+    asyncHandler(controller.removeGroupMember),
+  );
+
+  router.post(
     '/chat/:chatId/message/send',
     validate({ params: chatIdParamsSchema, body: sendMessageBodySchema }),
     asyncHandler(controller.sendMessage),
+  );
+
+  router.patch(
+    '/chat/:chatId/message/:messageId',
+    validate({ params: messageParamsSchema, body: editMessageBodySchema }),
+    asyncHandler(controller.editMessage),
+  );
+
+  router.delete(
+    '/chat/:chatId/message/:messageId',
+    validate({
+      params: messageParamsSchema,
+      query: optionalActorUserQuerySchema,
+      body: optionalActorUserBodySchema,
+    }),
+    asyncHandler(controller.deleteMessage),
   );
 
   router.get(
@@ -35,7 +86,7 @@ export function createChatRoutes(controller: ChatController): Router {
 
   router.post(
     '/chat/:chatId/message/:messageId/read',
-    validate({ params: messageReadParamsSchema, body: markMessageReadBodySchema }),
+    validate({ params: messageParamsSchema, body: actorUserBodySchema }),
     asyncHandler(controller.markMessageRead),
   );
 

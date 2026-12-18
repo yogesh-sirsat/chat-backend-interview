@@ -1,7 +1,13 @@
 import crypto from 'node:crypto';
-import { ConflictError, NotFoundError } from '../../src/errors/app-error';
-import { buildDirectPairKey, type IChatRepository } from '../../src/repositories/chat.repository';
+import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '../../src/errors/app-error';
+import {
+  buildDirectPairKey,
+  type CreateGroupChatInput,
+  type IChatRepository,
+} from '../../src/repositories/chat.repository';
 import type {
+  DeleteMessageInput,
+  EditMessageInput,
   GetMessagesInput,
   IMessageRepository,
   MarkMessageReadInput,
@@ -72,12 +78,84 @@ export class InMemoryChatRepository implements IChatRepository {
     const chat: ChatWithMembers = {
       id: crypto.randomUUID(),
       type: 'direct',
+      name: null,
       memberIds: [first, second],
+      adminIds: [],
       createdAt: new Date(this.clockTick).toISOString(),
     };
     this.chats.set(chat.id, chat);
     this.directKeyToChatId.set(key, chat.id);
-    return { created: true, chat: { ...chat, memberIds: [...chat.memberIds] } };
+    return { created: true, chat: { ...chat, memberIds: [...chat.memberIds], adminIds: [] } };
+  }
+
+  async createGroupChat(input: CreateGroupChatInput): Promise<ChatWithMembers> {
+    this.clockTick += 1;
+    const chat: ChatWithMembers = {
+      id: crypto.randomUUID(),
+      type: 'group',
+      name: input.name,
+      memberIds: [...input.memberIds],
+      adminIds: [input.creatorId],
+      createdAt: new Date(this.clockTick).toISOString(),
+    };
+    this.chats.set(chat.id, chat);
+    return {
+      ...chat,
+      memberIds: [...chat.memberIds],
+      adminIds: [...chat.adminIds],
+    };
+  }
+
+  async findById(chatId: string): Promise<ChatWithMembers | null> {
+    const chat = this.chats.get(chatId);
+    return chat
+      ? { ...chat, memberIds: [...chat.memberIds], adminIds: [...chat.adminIds] }
+      : null;
+  }
+
+  async updateGroupName(chatId: string, name: string): Promise<ChatWithMembers | null> {
+    const chat = this.chats.get(chatId);
+    if (!chat || chat.type !== 'group') {
+      return null;
+    }
+    chat.name = name;
+    return { ...chat, memberIds: [...chat.memberIds], adminIds: [...chat.adminIds] };
+  }
+
+  async addMembers(chatId: string, memberIds: string[]): Promise<ChatWithMembers | null> {
+    const chat = this.chats.get(chatId);
+    if (!chat) {
+      return null;
+    }
+    for (const id of memberIds) {
+      if (!chat.memberIds.includes(id)) {
+        chat.memberIds.push(id);
+      }
+    }
+    return { ...chat, memberIds: [...chat.memberIds], adminIds: [...chat.adminIds] };
+  }
+
+  async removeMember(
+    chatId: string,
+    memberId: string,
+  ): Promise<{ removed: boolean; chat: ChatWithMembers } | null> {
+    const chat = this.chats.get(chatId);
+    if (!chat) {
+      return null;
+    }
+    const idx = chat.memberIds.indexOf(memberId);
+    const removed = idx !== -1;
+    if (removed) {
+      chat.memberIds.splice(idx, 1);
+      const adminIdx = chat.adminIds.indexOf(memberId);
+      if (adminIdx !== -1) {
+        chat.adminIds.splice(adminIdx, 1);
+      }
+    }
+    return {
+      removed,
+      chat: { ...chat, memberIds: [...chat.memberIds], adminIds: [...chat.adminIds] },
+    };
   }
 
   async exists(chatId: string): Promise<boolean> {
@@ -122,6 +200,8 @@ export class InMemoryMessageRepository implements IMessageRepository {
       senderId: input.senderId,
       content: input.content,
       createdAt,
+      editedAt: null,
+      deletedAt: null,
       readBy: {},
       orderSeq: this.seq,
     };
@@ -130,6 +210,44 @@ export class InMemoryMessageRepository implements IMessageRepository {
     list.push(stored);
     this.messagesByChat.set(input.chatId, list);
     return this.cloneMessage(stored);
+  }
+
+  async editMessage(input: EditMessageInput): Promise<ChatMessage> {
+    const list = this.messagesByChat.get(input.chatId) ?? [];
+    const msg = list.find((m) => m.id === input.messageId);
+    if (!msg) {
+      throw new NotFoundError(`Message '${input.messageId}' not found in chat '${input.chatId}'`);
+    }
+    if (msg.senderId !== input.userId) {
+      throw new ForbiddenError('Only the sender can edit this message');
+    }
+    if (msg.deletedAt) {
+      throw new BadRequestError('Cannot edit a deleted message');
+    }
+
+    this.seq += 1;
+    msg.content = input.content;
+    msg.editedAt = new Date(1_700_000_000_000 + this.seq * 1000).toISOString();
+    return this.cloneMessage(msg);
+  }
+
+  async deleteMessage(input: DeleteMessageInput): Promise<ChatMessage> {
+    const list = this.messagesByChat.get(input.chatId) ?? [];
+    const msg = list.find((m) => m.id === input.messageId);
+    if (!msg) {
+      throw new NotFoundError(`Message '${input.messageId}' not found in chat '${input.chatId}'`);
+    }
+    if (msg.senderId !== input.userId) {
+      throw new ForbiddenError('Only the sender can delete this message');
+    }
+    if (msg.deletedAt) {
+      return this.cloneMessage(msg);
+    }
+
+    this.seq += 1;
+    msg.content = '';
+    msg.deletedAt = new Date(1_700_000_000_000 + this.seq * 1000).toISOString();
+    return this.cloneMessage(msg);
   }
 
   async getMessages(input: GetMessagesInput): Promise<MessagePage> {
@@ -259,6 +377,8 @@ export class InMemoryMessageRepository implements IMessageRepository {
       senderId: m.senderId,
       content: m.content,
       createdAt: m.createdAt,
+      editedAt: m.editedAt,
+      deletedAt: m.deletedAt,
       readBy: { ...m.readBy },
     };
   }

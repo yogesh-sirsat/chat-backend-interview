@@ -317,4 +317,157 @@ describe('Chat Backend API', () => {
       expect(badJson.body.error.code).toBe('INVALID_JSON');
     });
   });
+
+  describe('Group chats', () => {
+    it('assigns admin to creator, enforces admin-only management, allows self-leave, and lists in user chats', async () => {
+      const groupRes = await request(app)
+        .post('/chat/group/create')
+        .send({ name: 'Engineering', userIds: [aliceId, bobId] })
+        .expect(201);
+
+      const groupId = groupRes.body.chat.id;
+      expect(groupRes.body.chat.type).toBe('group');
+      expect(groupRes.body.chat.name).toBe('Engineering');
+      expect(groupRes.body.chat.memberIds).toEqual(expect.arrayContaining([aliceId, bobId]));
+      expect(groupRes.body.chat.adminIds).toEqual([aliceId]);
+
+      // Non-admin member Bob cannot rename or add members
+      await request(app)
+        .patch(`/chat/${groupId}`)
+        .send({ userId: bobId, name: 'Bob Renamed' })
+        .expect(403);
+
+      await request(app)
+        .post(`/chat/${groupId}/members`)
+        .send({ userId: bobId, memberIds: [charlieId] })
+        .expect(403);
+
+      // Admin Alice can rename group
+      const renamed = await request(app)
+        .patch(`/chat/${groupId}`)
+        .send({ userId: aliceId, name: 'Platform Eng' })
+        .expect(200);
+      expect(renamed.body.chat.name).toBe('Platform Eng');
+
+      // Admin Alice can add Charlie
+      const added = await request(app)
+        .post(`/chat/${groupId}/members`)
+        .send({ userId: aliceId, memberIds: [charlieId] })
+        .expect(200);
+      expect(added.body.chat.memberIds).toEqual(
+        expect.arrayContaining([aliceId, bobId, charlieId]),
+      );
+
+      // Charlie can send a message
+      await request(app)
+        .post(`/chat/${groupId}/message/send`)
+        .send({ senderId: charlieId, content: 'Hi team!' })
+        .expect(201);
+
+      // Non-admin Bob cannot kick Charlie, but Bob can leave on his own
+      await request(app)
+        .delete(`/chat/${groupId}/members/${charlieId}`)
+        .send({ userId: bobId })
+        .expect(403);
+
+      const bobLeft = await request(app)
+        .delete(`/chat/${groupId}/members/${bobId}`)
+        .send({ userId: bobId })
+        .expect(200);
+      expect(bobLeft.body.chat.memberIds).not.toContain(bobId);
+
+      // Admin Alice can remove Charlie
+      const removed = await request(app)
+        .delete(`/chat/${groupId}/members/${charlieId}`)
+        .send({ userId: aliceId })
+        .expect(200);
+      expect(removed.body.chat.memberIds).not.toContain(charlieId);
+
+      // Listed in Alice's chats with name and adminIds
+      const aliceChats = await request(app).get(`/user/${aliceId}/chats`).expect(200);
+      expect(aliceChats.body.chats[0].name).toBe('Platform Eng');
+      expect(aliceChats.body.chats[0].adminIds).toEqual([aliceId]);
+    });
+
+    it('rejects group operations on direct chats and requires >= 2 distinct members', async () => {
+      await request(app)
+        .post('/chat/group/create')
+        .send({ name: 'Solo', userIds: [aliceId, aliceId] })
+        .expect(400);
+
+      const direct = await request(app)
+        .post('/chat/create')
+        .send({ userIds: [aliceId, bobId] })
+        .expect(201);
+
+      await request(app)
+        .patch(`/chat/${direct.body.chat.id}`)
+        .send({ userId: aliceId, name: 'Not a group' })
+        .expect(400);
+    });
+  });
+
+  describe('Message edit & delete', () => {
+    let chatId: string;
+    let msgId: string;
+
+    beforeEach(async () => {
+      const chatRes = await request(app)
+        .post('/chat/create')
+        .send({ userIds: [aliceId, bobId] })
+        .expect(201);
+      chatId = chatRes.body.chat.id;
+
+      const msgRes = await request(app)
+        .post(`/chat/${chatId}/message/send`)
+        .send({ senderId: aliceId, content: 'original text' })
+        .expect(201);
+      msgId = msgRes.body.message.id;
+    });
+
+    it('allows sender to edit their own message with editedAt timestamp', async () => {
+      const edited = await request(app)
+        .patch(`/chat/${chatId}/message/${msgId}`)
+        .send({ userId: aliceId, content: '  updated text  ' })
+        .expect(200);
+
+      expect(edited.body.message.content).toBe('updated text');
+      expect(edited.body.message.editedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+      expect(edited.body.message.deletedAt).toBeNull();
+    });
+
+    it('prevents other users from editing or deleting someone else message', async () => {
+      await request(app)
+        .patch(`/chat/${chatId}/message/${msgId}`)
+        .send({ userId: bobId, content: 'tampered' })
+        .expect(403);
+
+      await request(app)
+        .delete(`/chat/${chatId}/message/${msgId}`)
+        .send({ userId: bobId })
+        .expect(403);
+    });
+
+    it('soft-deletes sender message idempotently and prevents editing deleted messages', async () => {
+      const deleted = await request(app)
+        .delete(`/chat/${chatId}/message/${msgId}`)
+        .send({ userId: aliceId })
+        .expect(200);
+
+      expect(deleted.body.message.content).toBe('');
+      expect(deleted.body.message.deletedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+
+      // Idempotent delete keeps original deletedAt
+      const deletedAgain = await request(app)
+        .delete(`/chat/${chatId}/message/${msgId}?userId=${aliceId}`)
+        .expect(200);
+      expect(deletedAgain.body.message.deletedAt).toBe(deleted.body.message.deletedAt);
+
+      // Cannot edit a deleted message
+      await request(app)
+        .patch(`/chat/${chatId}/message/${msgId}`)
+        .send({ userId: aliceId, content: 'too late' })
+        .expect(400);
+    });
+  });
 });

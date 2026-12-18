@@ -1,4 +1,5 @@
 export type ChatType = 'direct' | 'group';
+export type ChatMemberRole = 'admin' | 'member';
 
 export interface User {
   id: string;
@@ -10,7 +11,9 @@ export interface User {
 export interface ChatWithMembers {
   id: string;
   type: ChatType;
+  name: string | null;
   memberIds: string[];
+  adminIds: string[];
   createdAt: string;
 }
 
@@ -25,6 +28,8 @@ export interface ChatMessage {
   senderId: string;
   content: string;
   createdAt: string;
+  editedAt: string | null;
+  deletedAt: string | null;
   readBy: Record<string, string>;
 }
 
